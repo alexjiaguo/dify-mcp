@@ -21,7 +21,9 @@ npm run smoke:mcp     # MCP stdio smoke
 npm run smoke:mcp:http
 ```
 
-No build step. Source runs directly on Node 23.6+ native TypeScript.
+Source runs directly on Node 23.6+ native TypeScript. `npm install` compiles `dist/`
+(via `prepare`) because Node refuses to strip types inside `node_modules`; run
+`npm run build` after changing `src/` if you invoke `bin/difywf.js` directly.
 
 ## Adding a tool
 

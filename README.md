@@ -110,8 +110,8 @@ Don't see your agent? If it supports MCP or can run shell commands, it works. Th
   sticky notes, and modern multi-case if-else included). Every mutation is
   audit-logged. `--dry-run` shows diffs without saving.
 
-- **Zero build step.** Runs directly on Node 23.6+ native TypeScript. No compiler,
-  no bundler, no transpiler. Clone, install, go.
+- **No bundler.** Source runs directly on Node 23.6+ native TypeScript, and
+  `npm install` compiles `dist/` for the `difywf` binary so npm installs work too.
 
 ## What's new in [v0.7.0](https://github.com/alexjiaguo/dify-mcp/releases/tag/v0.7.0)
 
@@ -242,7 +242,7 @@ Still deferred (not blocking for workflow authoring):
 
 ## Quickstart
 
-**Prerequisites:** Node >= 23.6 (native TypeScript type stripping — no build step).
+**Prerequisites:** Node >= 23.6 (native TypeScript type stripping).
 
 ```bash
 git clone https://github.com/alexjiaguo/dify-mcp.git

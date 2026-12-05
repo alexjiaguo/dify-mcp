@@ -1,15 +1,29 @@
 {
-  "name": "dify-mcp",
+  "name": "difywf",
   "version": "0.7.0",
   "description": "The most complete Dify MCP server + CLI — 200 tools that let any AI agent build, test & ship Dify workflows autonomously",
   "type": "module",
   "bin": {
     "difywf": "bin/difywf.js"
   },
+  "files": [
+    "bin",
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexjiaguo/dify-mcp.git"
+  },
+  "homepage": "https://github.com/alexjiaguo/dify-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/alexjiaguo/dify-mcp/issues"
+  },
   "engines": {
     "node": ">=23.6"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "smoke:mcp": "node scripts/mcp-smoke.mjs",
