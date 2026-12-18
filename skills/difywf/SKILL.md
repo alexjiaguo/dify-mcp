@@ -1,11 +1,11 @@
 ---
 name: difywf
-description: Build, validate, test, publish, debug, and migrate Dify workflows, chatflows, agents, RAG pipelines, knowledge bases, and Personal Access Tokens via the dify-mcp server or difywf CLI. Use when working with Dify apps, workflow graphs, DSL/ifpkg export-import, or Dify automation.
+description: Build, validate, test, publish, debug, export logs, manage external A2A agents, and migrate Dify workflows, chatflows, agents, RAG pipelines, knowledge bases, and Personal Access Tokens via the dify-mcp server or difywf CLI. Use when working with Dify apps, workflow graphs, DSL/ifpkg export-import, or Dify automation.
 ---
 
 # difywf (dify-mcp)
 
-Programmatic control over Dify (1.16–1.20) via **200 tools across 22 namespaces** — identical JSON contract (`{ ok, data }` or `{ ok: false, error: { code, message, retryable } }`) on both MCP and CLI.
+Programmatic control over Dify (1.16–1.21) via **234 tools across 24 namespaces** — identical JSON contract (`{ ok, data }` or `{ ok: false, error: { code, message, retryable } }`) on both MCP and CLI.
 
 ## Surfaces
 
@@ -16,8 +16,8 @@ Programmatic control over Dify (1.16–1.20) via **200 tools across 22 namespace
 
 Check `auth.status` / `difywf auth status` first:
 
-- **Console authoring (`/console/api`):** Required for creating apps, editing/syncing drafts, publishing, DSL/`ifpkg` import/export, and `pat.*` management. Uses Cookie+CSRF (`auth.import_cookies`, `auth.login_console`, or `DIFY_CONSOLE_COOKIE`).
-- **OpenAPI (`/openapi/v1`, enabled by default in Dify 1.20+):** Accepts a Personal Access Token (`dpat_...`, managed via `pat.*`) or OAuth device token via `DIFY_OPENAPI_TOKEN`, `DIFY_TOKEN`, `--openapi-token`, or `auth.set_tokens`. Covers resource calls/discovery (`apps`, `:run`, `:stop`, `/events`, `/files`, HITL forms, `workspaces`), **not** authoring or DSL import/export.
+- **Console authoring (`/console/api`):** Required for draft graph sync, `.ifpkg` import/export, RAG pipelines, snippets, CSV log exports (`logs.*`), External A2A agents (`a2a.*`), workspace invitations, and `pat.*` management. Uses Cookie+CSRF (`auth.import_cookies`, `auth.login_console`, or `DIFY_CONSOLE_COOKIE`).
+- **OpenAPI (`/openapi/v1`, enabled by default in Dify 1.20+):** Accepts a Personal Access Token (`dpat_...`, managed via `pat.*`) or OAuth device token via `DIFY_OPENAPI_TOKEN`, `DIFY_TOKEN`, `--openapi-token`, or `auth.set_tokens`. On Dify 1.20, PATs cover discovery and execution (`apps`, `:run`, `:stop`, `/events`, `/files`, HITL forms, `workspaces`). On Dify 1.21+, PATs also cover workspace management (`app.create` for workflow/chatflow, `app.delete`, `workflow.node_defaults`, `workflow.publish`, `workflow.release_check`, `workflow.list_versions`, `workflow.restore`, `workflow.job_wait`/`job_stop`, `runs.*`, DSL import/export, and `workspace.switch`).
 
 ## Golden Path: Spec → Published Workflow
 
@@ -31,6 +31,6 @@ Check `auth.status` / `difywf auth status` first:
 
 ## Safety Rules
 
-- **Confirm gates:** Destructive or credential-minting ops (`workflow.publish`, `app.delete`, `app.import`, `app.restore`, `pat.create`, `pat.revoke`, `provider.set_credentials`, `skill.delete`) require `confirm=true` (`--yes`). Only pass it when the user's request clearly authorizes the action.
+- **Confirm gates:** Destructive or credential-minting ops (`workflow.publish`, `app.delete`, `app.import`, `app.restore`, `pat.create`, `pat.revoke`, `provider.set_credentials`, `skill.delete`, `workspace.revoke_invitation`, `a2a.create`, `a2a.delete`, `a2a.update_connection`, `a2a.set_enabled`, `a2a.rebind_node`) require `confirm=true` (`--yes`). Only pass it when the user's request clearly authorizes the action.
 - **DSL version:** Expected DSL is `0.7.0`. If a server reports `DSL_VERSION_MISMATCH`, stop and report it — never hand-edit DSL versions.
 - **Env/conversation variables:** Manage via dedicated `workflow.*_variable` tools; do not overwrite them via raw draft payloads.

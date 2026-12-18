@@ -8,12 +8,14 @@ import { resolveConfig, maskToken } from "./core/config.ts";
 import { consoleLogin, deviceLoginFlow, parseAuthCookiesFromInput, storeCookies, storeToken } from "./core/auth.ts";
 import { runTool, tools } from "./tools/registry.ts";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 const NS_ALIASES: Record<string, string> = {
   wf: "workflow",
   providers: "provider",
   plugins: "plugin",
+  "external-agent": "a2a",
+  "external-agents": "a2a",
 };
 const CMD_ALIASES: Record<string, string> = {
   "workflow test": "workflow.run_draft",
@@ -26,6 +28,7 @@ const POSITIONALS: Record<string, string[]> = {
   "app.get": ["app_id"], "app.update": ["app_id"], "app.list_tags": ["app_id"], "app.ensure_tag": ["app_id", "tag"], "app.remove_tag": ["app_id", "tag"], "app.delete": ["app_id"], "app.export": ["app_id"], "app.backup": ["path"], "app.restore": ["path"],
   "workflow.get_draft": ["app_id"], "workflow.node_defaults": ["app_id", "node_type"], "workflow.sync_draft": ["app_id"],
   "workflow.run_draft": ["app_id"], "workflow.run": ["app_id"], "workflow.publish": ["app_id"],
+  "workflow.release_check": ["app_id"], "workflow.job_wait": ["app_id", "job_id"], "workflow.job_stop": ["app_id", "job_id"],
   "workflow.run_node": ["app_id", "node_id"], "workflow.node_last_run": ["app_id", "node_id"], "workflow.events": ["app_id", "task_id"], "workflow.stop": ["app_id", "task_id"],
   "workflow.tool_get": ["app_id"], "workflow.tool_refresh_provider": ["app_id"], "workflow.tool_delete": ["workflow_tool_id"],
   "provider.models": ["provider"],
@@ -39,6 +42,7 @@ const POSITIONALS: Record<string, string[]> = {
   "trigger.list": ["app_id"], "trigger.create": ["app_id"], "trigger.enable": ["app_id"], "trigger.webhook": ["app_id"],
   "workflow.trigger_run": ["app_id"], "workflow.trigger_run_all": ["app_id"],
   "workspace.get": ["workspace_id"], "workspace.switch": ["workspace_id"], "workspace.members": ["workspace_id"],
+  "workspace.pending_invitations": ["workspace_id"], "workspace.revoke_invitation": ["email"],
   "workspace.invite_members": ["role"], "workspace.update_member_role": ["member_id", "role"], "workspace.remove_member": ["member_id"],
   "file.upload": ["app_id"],
   "workflow.hitl_preview": ["app_id", "node_id"], "workflow.hitl_submit": ["app_id", "node_id"],
@@ -79,6 +83,17 @@ const POSITIONALS: Record<string, string[]> = {
   "app.mcp_server_get": ["app_id"], "app.mcp_server_set": ["app_id"], "app.mcp_server_rotate": ["app_id"],
   "skill.get": ["skill_id"], "skill.versions": ["skill_id"], "skill.references": ["skill_id"], "skill.publish": ["skill_id"], "skill.delete": ["skill_id"],
   "skill.agent_bindings": ["agent_id"], "skill.set_agent_bindings": ["agent_id"],
+  "pat.get": ["token_id"], "pat.update": ["token_id"], "pat.revoke": ["token_id"],
+  "logs.preview": ["kind", "target_id"], "logs.export": ["kind", "target_id"], "logs.latest": ["kind", "target_id"],
+  "logs.status": ["kind", "target_id", "task_id"], "logs.set_email": ["kind", "target_id", "task_id"],
+  "logs.cancel": ["kind", "target_id", "task_id"], "logs.download": ["kind", "target_id", "task_id"],
+  "logs.retry": ["kind", "target_id", "task_id"], "logs.dismiss": ["kind", "target_id", "task_id"],
+  "a2a.get": ["agent_id"], "a2a.delete": ["agent_id"], "a2a.references": ["agent_id"],
+  "a2a.update_info": ["agent_id"], "a2a.update_connection": ["agent_id"],
+  "a2a.set_enabled": ["agent_id"], "a2a.set_tracing": ["agent_id"], "a2a.operation": ["operation_id"],
+  "a2a.test_run": ["agent_id"], "a2a.test_status": ["agent_id", "invocation_id"], "a2a.test_cancel": ["agent_id", "invocation_id"],
+  "a2a.monitoring": ["agent_id"], "a2a.trace": ["invocation_id"], "a2a.trace_step": ["invocation_id", "step_key"],
+  "a2a.rebind_node": ["app_id", "node_id"],
   "agent.guide": ["section"],
 };
 const CONTROL_FLAGS = new Set([

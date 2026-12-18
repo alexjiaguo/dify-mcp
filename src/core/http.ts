@@ -3,12 +3,14 @@
 import { err, ok, type ErrCode, type Result } from "./contract.ts";
 import type { FilePayload } from "./multipart.ts";
 
+export type QueryValue = string | number | boolean | string[] | undefined;
+
 export type RequestOpts = {
   method?: string;
   token?: string;
   headers?: Record<string, string>;
   body?: unknown;
-  query?: Record<string, string | number | boolean | undefined>;
+  query?: Record<string, QueryValue>;
   raw?: boolean; // return response text instead of parsed JSON
   cookies?: Record<string, string>; // console session cookies (cookie-auth surface)
   csrfToken?: string; // X-CSRF-Token header value (double-submit CSRF)
@@ -64,15 +66,24 @@ export function classifyHttpFailure(status: number, data: unknown, text: string)
   });
 }
 
+function appendQuery(url: URL, query?: Record<string, QueryValue>): void {
+  for (const [k, v] of Object.entries(query ?? {})) {
+    if (v === undefined) continue;
+    if (Array.isArray(v)) {
+      for (const item of v) url.searchParams.append(k, item);
+    } else {
+      url.searchParams.set(k, String(v));
+    }
+  }
+}
+
 export async function apiCall<T = unknown>(
   base: string,
   path: string,
   opts: RequestOpts = {},
 ): Promise<Result<T>> {
   const url = new URL(joinUrl(base, path));
-  for (const [k, v] of Object.entries(opts.query ?? {})) {
-    if (v !== undefined) url.searchParams.set(k, String(v));
-  }
+  appendQuery(url, opts.query);
   const encoded = encodeBody(opts.body);
   const headers: Record<string, string> = { Accept: "application/json", ...encoded.extra, ...opts.headers };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
@@ -102,12 +113,11 @@ export async function downloadFile(
   base: string,
   path: string,
   opts: RequestOpts = {},
+  defaultName = "app.ifpkg",
 ): Promise<Result<FilePayload>> {
   const url = new URL(joinUrl(base, path));
-  for (const [k, v] of Object.entries(opts.query ?? {})) {
-    if (v !== undefined) url.searchParams.set(k, String(v));
-  }
-  const headers: Record<string, string> = { Accept: "application/zip, application/json" };
+  appendQuery(url, opts.query);
+  const headers: Record<string, string> = { Accept: "application/zip, application/json", ...opts.headers };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
   applyCookies(headers, opts);
   let res: Response;
@@ -125,16 +135,16 @@ export async function downloadFile(
   }
   const bytes = Buffer.from(await res.arrayBuffer());
   return ok({
-    name: downloadName(res.headers.get("content-disposition")),
+    name: downloadName(res.headers.get("content-disposition"), defaultName),
     content_b64: bytes.toString("base64"),
     mime: res.headers.get("content-type")?.split(";")[0] || "application/octet-stream",
   });
 }
 
-function downloadName(disposition: string | null): string {
+function downloadName(disposition: string | null, defaultName = "app.ifpkg"): string {
   const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   const plain = disposition?.match(/filename="([^"]+)"|filename=([^;]+)/i);
-  const name = encoded ?? plain?.[1] ?? plain?.[2] ?? "app.ifpkg";
+  const name = encoded ?? plain?.[1] ?? plain?.[2] ?? defaultName;
   try { return decodeURIComponent(name.trim()); } catch { return name.trim(); }
 }
 
@@ -144,9 +154,7 @@ export async function readSse(
   opts: RequestOpts = {},
 ): Promise<Result<unknown[]>> {
   const url = new URL(joinUrl(base, path));
-  for (const [k, v] of Object.entries(opts.query ?? {})) {
-    if (v !== undefined) url.searchParams.set(k, String(v));
-  }
+  appendQuery(url, opts.query);
   const encoded = encodeBody(opts.body);
   const headers: Record<string, string> = { Accept: "text/event-stream", ...encoded.extra };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
@@ -250,9 +258,7 @@ export async function fetchCapturingCookies(
   opts: RequestOpts = {},
 ): Promise<Result<{ data: unknown; cookies: Record<string, string> }>> {
   const url = new URL(joinUrl(base, path));
-  for (const [k, v] of Object.entries(opts.query ?? {})) {
-    if (v !== undefined) url.searchParams.set(k, String(v));
-  }
+  appendQuery(url, opts.query);
   const encoded = encodeBody(opts.body);
   const headers: Record<string, string> = { Accept: "application/json", ...encoded.extra, ...opts.headers };
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`;

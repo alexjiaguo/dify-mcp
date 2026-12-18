@@ -4,14 +4,14 @@
 
 ### The most complete MCP server + CLI for [Dify](https://github.com/langgenius/dify)
 
-**200 tools. 22 namespaces. One registry.** Let any AI agent build, test, and ship
+**234 tools. 24 namespaces. One registry.** Let any AI agent build, test, and ship
 Dify workflows autonomously — everything a human can do in the UI, now scriptable.
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/alexjiaguo/dify-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/alexjiaguo/dify-mcp/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexjiaguo/dify-mcp)](https://github.com/alexjiaguo/dify-mcp/releases/latest)
 [![Node >= 23.6](https://img.shields.io/badge/node-%E2%89%A523.6-green.svg)](https://nodejs.org)
-[![200 Tools](https://img.shields.io/badge/tools-200-purple.svg)](#tools)
+[![234 Tools](https://img.shields.io/badge/tools-234-purple.svg)](#tools)
 [![Live Verified](https://img.shields.io/badge/live--verified-authoring%20loop-brightgreen.svg)](#live-verified)
 
 Works with **24 popular AI agents** — Claude Code, Codex, Gemini CLI, Cursor, Cline, Windsurf, Roo Code, Continue, Zed, Aider, OpenCode, Antigravity, GitHub Copilot, Goose, Trae, Kilo Code, Warp, Crush, Droid, Amp, OpenHands, Cody, Augment, and Amazon Q Developer — plus any other MCP-compatible or shell-capable agent.
@@ -26,9 +26,9 @@ Dify is a powerful open-source LLM app platform — but its workflow builder is 
 **visual drag-and-drop editor**. What if you want an AI agent to *programmatically*
 create workflows, wire up nodes, test them, iterate, and publish — without a browser?
 
-**dify-mcp** is the bridge. It exposes the **entire Dify console API** as a unified
+**dify-mcp** is the bridge. It exposes the **entire Dify console & OpenAPI surface** as a unified
 tool registry with **two surfaces**: a CLI any shell-capable agent can drive, and an
-MCP server (stdio or Streamable HTTP) any MCP-compatible host can attach. Same 200 tools, same JSON
+MCP server (stdio or Streamable HTTP) any MCP-compatible host can attach. Same 234 tools, same JSON
 contract, same safety guarantees.
 
 ```
@@ -36,16 +36,23 @@ contract, same safety guarantees.
 │                    dify-mcp                              │
 │                                                          │
 │   ┌──────────┐    ┌────────────────────┐    ┌─────────┐ │
-│   │  CLI     │───▶│   200-tool         │───▶│  Dify   │ │
+│   │  CLI     │───▶│   234-tool         │───▶│  Dify   │ │
 │   │  difywf  │    │   registry         │    │  API    │ │
 │   └──────────┘    │                    │    └─────────┘ │
 │   ┌──────────┐    │  app · workflow    │         ▲      │
 │   │  MCP     │───▶│  knowledge · rag   │─────────┘      │
-│   │  stdio   │    │  agent · snippet   │                │
-│   └──────────┘    │  workspace · ...   │                │
+│   │  stdio   │    │  agent · a2a · logs│                │
+│   └──────────┘    │  snippet · pat · … │                │
 │                   └────────────────────┘                │
 └──────────────────────────────────────────────────────────┘
 ```
+
+> **Note on Dify 1.21's built-in `/openapi/v1/mcp` server:** Dify 1.21 ships a native MCP
+> endpoint for OpenAPI operations. **dify-mcp** complements it by working across **Dify 1.16–1.21+**,
+> providing both **CLI + local stdio / HTTP MCP**, offline graph validation, dry-run diffs,
+> code-node confirmation gates, local bulk backup/restore, audit logging, and **Console-only surfaces**
+> (draft graph sync, `.ifpkg` portable packages, RAG pipelines, customized snippets, external A2A agents,
+> CSV log exports, PAT management, annotations, audio, workflow comments, workspace invitations, and agent sandbox/drive).
 
 ## Works with your favorite agents
 
@@ -112,6 +119,35 @@ Don't see your agent? If it supports MCP or can run shell commands, it works. Th
 
 - **No bundler.** Source runs directly on Node 23.6+ native TypeScript, and
   `npm install` compiles `dist/` for the `difywf` binary so npm installs work too.
+
+## What's new in [v0.8.0](https://github.com/alexjiaguo/dify-mcp/releases/tag/v0.8.0)
+
+- **Dify 1.21.0 compatibility (Graphon 0.9.0).** DSL remains `0.7.0`; Graphon `0.9.0`
+  is supported (upstream contract-verified). Added built-in Graphon 0.9.0 node types
+  (`document-extractor`, `list-operator`, `loop-end`, `knowledge-retrieval-v2`) and offline
+  validation for Dify 1.21 Agent V2 (`continue_agent_session`, `agent_session_generation`)
+  and External A2A (`agent_node_kind="external_a2a"`) workflow nodes.
+- **External A2A 1.0 Agents / BYOA (`a2a.*`, 19 tools).** Check capabilities, verify endpoints
+  and Agent Cards, register/delete/update external agents (confirm-gated), manage connections,
+  enabled state & tracing, run/poll/cancel on-demand tests, inspect monitoring and invocation
+  traces, and atomically rebind workflow draft nodes (`difywf a2a ...` or `difywf external-agent ...`).
+- **Async CSV Log Exports (`logs.*`, 10 tools).** Preview matching counts, start background CSV
+  exports, poll status/latest, toggle completion emails, cancel, download CSV payloads, and
+  list/retry/dismiss workspace export results across `workflow`, `conversation`, and `agent` logs.
+- **Expanded Dify 1.21 OpenAPI & PAT lifecycle support.** Personal Access Tokens (`dpat_...`)
+  now work as OpenAPI fallbacks for `app.create` (`workflow`/`advanced-chat`), `app.delete`,
+  `workflow.node_defaults`, `workflow.publish`, `workflow.list_versions`, `workflow.restore`,
+  and `runs.list`/`get`/`node_executions` — plus new `workflow.release_check`, `workflow.job_wait`,
+  and `workflow.job_stop` tools.
+- **Workspace & Studio polish.** `app.list` adds the `published` status filter; `workspace.members`
+  supports `page`/`limit`/`keyword` pagination; new `workspace.pending_invitations` and
+  `workspace.revoke_invitation` (`confirm=true`) tools manage pending invites.
+- **Packaging, CI & security.** Package renamed to `difywf` with compiled `dist/` via `prepare`
+  for npm installs, bundled Agent Skill (`skills/difywf/SKILL.md`), CI upgraded to Node 24 & 26,
+  and all transitive security advisories cleared (`npm audit` clean).
+
+Dify 1.21 support is upstream contract-verified and unit-tested; a live 1.21
+instance has not been exercised in this update.
 
 ## What's new in [v0.7.0](https://github.com/alexjiaguo/dify-mcp/releases/tag/v0.7.0)
 
@@ -201,12 +237,14 @@ Authoring loop verified against **cloud.dify.ai 1.17.0** with console cookie aut
 - ✅ Create app → sync draft (echo graph) → run draft → delete (MCP Streamable HTTP)
 - ✅ MCP transport: `tools/call` over stdio and Streamable HTTP
 - ✅ Example templates in `examples/` validate clean (echo, LLM, RAG)
-- ✅ Unit tests · typecheck clean · MCP smoke (200 namespaced tools)
+- ✅ Unit tests · typecheck clean · MCP smoke (234 namespaced tools)
 
 ### Dify compatibility
 
 | dify-mcp | Dify | DSL | Graphon | Support |
 |---|---|---|---|---|
+| 0.8.x | 1.21.x | 0.7.0 | 0.9.0 | Supported; 1.21.0 upstream contract-verified |
+| 0.8.x | 1.20.x | 0.7.0 | 0.8.0 | Supported; carried forward from 0.7.x |
 | 0.7.x | 1.20.x | 0.7.0 | 0.8.0 | Supported; 1.20.0 upstream contract-verified |
 | 0.7.x | 1.19.x | 0.7.0 | 0.8.0 | Supported; carried forward from 0.6.x |
 | 0.6.x | 1.19.x | 0.7.0 | 0.8.0 | Supported; 1.19.0 upstream contract-verified |
@@ -227,11 +265,11 @@ within a minor series. When reporting an issue, include the response header
 exact command/tool call. DSL version drift is a hard failure
 (`DSL_VERSION_MISMATCH`), not something the agent should edit around.
 
-Not every one of the 200 tools is live-probed on every release. Coverage is densest on
+Not every one of the 234 tools is live-probed on every release. Coverage is densest on
 the authoring path (apps, workflow draft/run/publish, auth, MCP guardrails). Surfaces
-such as knowledge bases, RAG pipelines, snippets, agents, annotations, and audio are
-implemented against the console API contract and unit-tested; treat them as best-effort
-until you exercise them on your instance.
+such as knowledge bases, RAG pipelines, snippets, agents, external A2A agents, CSV log exports,
+annotations, and audio are implemented against the console/OpenAPI contract and unit-tested;
+treat them as best-effort until you exercise them on your instance.
 
 ### Known gaps vs the full Dify UI
 
@@ -324,7 +362,7 @@ when you need a dedicated backup service.
 
 ### Connect your agent (MCP)
 
-Same binary, same 200 tools. Copy-paste the config for your host:
+Same binary, same 234 tools. Copy-paste the config for your host:
 
 There is no single universal MCP filename. What every host needs is the same
 local stdio launch command: `difywf mcp serve`. The examples below show the
@@ -565,19 +603,21 @@ npx skills add alexjiaguo/dify-mcp
 
 ## Tools
 
-**200 tools across 22 namespaces.** Run `difywf --help` for the full live list, or
+**234 tools across 24 namespaces.** Run `difywf --help` for the full live list, or
 `difywf agent guide` for the agent-oriented playbook.
 
 | Namespace | Tools | What it does |
 |-----------|-------|-------------|
-| `app` | 22 | List, create, update, verified tags, delete, export, bulk backup, import/restore, MCP server access points, copy, rename, convert, chat, complete |
-| `workflow` | 29 | Get/sync drafts, validate (incl. iteration/loop sub-graphs), run, publish, workflow-as-tool providers, node last-run, variables, versions, HITL, features, triggers |
+| `app` | 22 | List (incl. publish filter), create, update, verified tags, delete, export, bulk backup, import/restore, MCP server access points, copy, rename, convert, chat, complete |
+| `workflow` | 32 | Get/sync drafts, validate (incl. Graphon 0.9.0, Agent V2/A2A, iteration/loop sub-graphs), run, publish, release check, async jobs, workflow-as-tool providers, node last-run, variables, versions, HITL, features, triggers |
+| `a2a` | 19 | External A2A 1.0 agents (BYOA, Dify 1.21+): capabilities, verify, CRUD, connections, enabled/tracing toggles, references, operations, on-demand tests, monitoring, traces, draft node rebind |
+| `logs` | 10 | Async CSV log exports (Dify 1.21+): preview, export, latest, status, email alerts, cancel, download CSV, workspace results, retry & dismiss across workflow/conversation/agent logs |
 | `mcp` | 6 | List, get, create, update, delete, refresh tools for workspace MCP tool providers |
 | `skill` | 9 | Workspace skills lifecycle: list, get, versions, references, import, publish, delete, agent skill bindings |
 | `provider` | 3 | List providers, list models, set credentials |
 | `plugin` | 4 | List, get, install, uninstall plugins |
 | `trigger` | 4 | Create, enable, list, webhook triggers; run triggers |
-| `workspace` | 7 | List, get, switch workspaces; list / invite / role-update / remove members |
+| `workspace` | 9 | List, get, switch workspaces; paginated members, pending invitations, revoke/invite, role update, remove members |
 | `file` | 1 | Upload files for use in runs (multipart `{name, content_b64}`) |
 | `runs` | 5 | List, get, node executions, nested child executions, export run traces |
 | `stats` | 5 | Daily conversations/terminals, token costs, app interactions, online users |
@@ -629,14 +669,16 @@ See [`.env.example`](.env.example). Common knobs:
 ## Develop
 
 ```bash
-npm test            # 141 unit tests
+npm run build       # compile dist/ for bin/difywf.js (also runs on npm install)
+npm test            # unit tests
 npm run typecheck   # tsc --noEmit
-npm run smoke:mcp   # MCP stdio smoke (200 namespaced tools, JSON-RPC handshake)
+npm run smoke:mcp   # MCP stdio smoke (234 namespaced tools, JSON-RPC handshake)
 npm run smoke:mcp:http   # MCP Streamable HTTP smoke (stateless POST /mcp)
 ```
 
-No build step. Source runs directly via Node's type stripping. GitHub Actions
-runs typecheck, unit tests, and both MCP smokes on every push to `main`.
+Tests and smoke scripts run directly via Node 23.6+ native TypeScript type stripping;
+`npm run build` compiles `dist/` for the `difywf` binary. GitHub Actions runs
+typecheck, unit tests, and both MCP smokes on Node 24 and 26 on every push to `main`.
 
 Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 

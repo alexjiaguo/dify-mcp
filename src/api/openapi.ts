@@ -1,6 +1,6 @@
 // Client for the official external surface /openapi/v1 (OAuth device token or Dify 1.20+ PAT auth).
-// Stable + typed surface: apps list/describe, run/stop, task events, DSL,
-// workspaces. See PRD section 7.3.
+// Stable + typed surface: apps list/describe/create/delete, run/stop, task/run events, jobs,
+// release/versions/runs, node-types, DSL, workspaces. See PRD section 7.3.
 
 import { apiCall, readSse, type RequestOpts } from "../core/http.ts";
 import type { Result } from "../core/contract.ts";
@@ -24,6 +24,18 @@ export class OpenapiClient {
 
   getApp(appId: string): Promise<Result<unknown>> {
     return this.call(`apps/${appId}`);
+  }
+
+  createApp(
+    workspaceId: string,
+    mode: "workflow" | "advanced-chat",
+    body: Record<string, unknown>,
+  ): Promise<Result<unknown>> {
+    return this.call(`workspaces/${workspaceId}/apps/${mode}`, { body });
+  }
+
+  deleteApp(appId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}`, { method: "DELETE" });
   }
 
   runApp(appId: string, inputs: Record<string, unknown>): Promise<Result<unknown[]>> {
@@ -90,4 +102,41 @@ export class OpenapiClient {
     return this.call(`apps/${appId}/human-input-forms/${formToken}:submit`, { body });
   }
 
+  // --- Dify 1.21+ OpenAPI workflow, node-types, release & async job endpoints ---
+  listNodeTypes(): Promise<Result<unknown>> {
+    return this.call("node-types");
+  }
+  getNodeType(nodeType: string): Promise<Result<unknown>> {
+    return this.call(`node-types/${nodeType}`);
+  }
+  checkRelease(appId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/release:check`);
+  }
+  publish(appId: string, body: Record<string, unknown> = {}): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}:publish`, { body });
+  }
+  listVersions(appId: string, q?: { page?: number; limit?: number; named_only?: boolean }): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/versions`, { query: q });
+  }
+  restoreVersion(appId: string, versionId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/versions/${versionId}:restore`, { method: "POST" });
+  }
+  listRuns(
+    appId: string,
+    q?: { last_id?: string; limit?: number; status?: string; triggered_from?: string },
+  ): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/runs`, { query: q });
+  }
+  getRun(appId: string, runId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/runs/${runId}`);
+  }
+  runNodeExecutions(appId: string, runId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/runs/${runId}/nodes`);
+  }
+  waitJob(appId: string, jobId: string, waitSeconds?: number): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/jobs/${jobId}:wait`, { query: { wait_seconds: waitSeconds } });
+  }
+  stopJob(appId: string, jobId: string): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/jobs/${jobId}:stop`, { method: "POST" });
+  }
 }

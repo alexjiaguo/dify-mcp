@@ -11,9 +11,9 @@ become underscores: \`workflow.sync_draft\` -> \`workflow_sync_draft\`). Both
 return the same contract: { "ok": bool, "data": ..., "error": { "code",
 "message", "retryable" } }. Parse this JSON; never scrape human text.
 
-Targets: dify-mcp 0.7.x supports Dify 1.20.x, 1.19.x, and 1.18.x (contract-verified) and
+Targets: dify-mcp 0.8.x supports Dify 1.21.x, 1.20.x, 1.19.x, and 1.18.x (contract-verified) and
 1.17.x (cloud 1.17.0 live-verified; 1.17.1 offline-verified), plus best-effort
-1.16.x. DSL version 0.7.0. Graphon is server-side: 0.8.0 on 1.18+,
+1.16.x. DSL version 0.7.0. Graphon is server-side: 0.9.0 on 1.21+, 0.8.0 on 1.18–1.20,
 0.7.0 on 1.17.x, 0.6.0 on 1.16.x. Dify <=1.15.x and 0.x are unsupported.
 App modes: workflow | chatflow (advanced-chat) | chat | agent (agent-chat) | completion.
 
@@ -28,9 +28,13 @@ OpenAPI (/openapi/v1, enabled by default on Dify 1.20+) accepts either a
 Personal Access Token (PAT, \`dpat_...\`, managed via \`pat.*\`) or an OAuth
 device token (\`difywf auth login\`) via DIFY_OPENAPI_TOKEN, DIFY_TOKEN,
 --openapi-token, or \`auth.set_tokens\`.
-PAT scope boundary: PATs cover OpenAPI resource calls/discovery (apps,
-:run, :stop, /events, /files, HITL forms, workspaces); authoring, DSL
-import/export, and workspace switching still require console cookies.
+PAT scope boundary: on Dify 1.20, PATs cover OpenAPI resource calls/discovery
+(apps, :run, :stop, /events, /files, HITL forms, workspaces). On Dify 1.21+,
+PATs also cover workspace management on /openapi/v1 (app create/delete,
+publish, release check, versions/restore, runs, node-types, async jobs, DSL
+import/export, workspace switch). Draft graph sync, .ifpkg packages, RAG
+pipelines, snippets, log exports, external A2A agents, and PAT management
+still require console cookies.
 Base URL: --base-url, DIFY_API_BASE, or the active host in ~/.difywf/hosts.json
 (or $DIFYWF_HOME). Check with \`auth.status\`.
 HTTP MCP: stdio is trusted; Streamable HTTP binds 127.0.0.1 by default.
@@ -51,16 +55,17 @@ x-difywf-token). /health stays unauthenticated for probes.`,
    configured first (provider.list / provider.set_credentials).
 If sync_draft fails with a stale-hash error: refetch workflow.get_draft and
 retry with the fresh hash (VALIDATION_FAILED, retryable=true). Existing
-environment/conversation variables are preserved on 1.16-1.20. On 1.17+ the
+environment/conversation variables are preserved on 1.16-1.21. On 1.17+ the
 client retries without the legacy environment_variables field only after the
 server rejects it as extra_forbidden. Manage env vars with the dedicated
 workflow variable tools.`,
 
   compatibility: `# Compatibility contract
-dify-mcp 0.7.x:
+dify-mcp 0.8.x:
 
 | Dify | DSL | Graphon | Support |
 |---|---|---|---|
+| 1.21.x | 0.7.0 | 0.9.0 | Supported; 1.21.0 contract-verified |
 | 1.20.x | 0.7.0 | 0.8.0 | Supported; 1.20.0 contract-verified |
 | 1.19.x | 0.7.0 | 0.8.0 | Supported; 1.19.0 contract-verified |
 | 1.18.x | 0.7.0 | 0.8.0 | Supported; 1.18.0 contract-verified |
@@ -94,10 +99,12 @@ Backups default to include_secret=false. Use include_secret=true only when the
 backup location is encrypted or otherwise restricted; it requires confirm=true.`,
 
   nodes: `# Node types (fetch full schema per type via workflow.node_defaults)
-start, end, answer, llm, knowledge-retrieval, question-classifier, if-else,
-code, template-transform, http-request, tool, agent, iteration, loop,
-variable-aggregator, parameter-extractor, assigner, human-input, datasource,
-trigger_schedule, trigger_webhook, trigger_plugin.
+start, end, answer, llm, knowledge-retrieval, knowledge-retrieval-v2,
+question-classifier, if-else, code, template-transform, http-request, tool,
+agent, agent-v2, iteration, iteration-start, loop, loop-start, loop-end,
+document-extractor, list-operator, variable-aggregator, parameter-extractor,
+assigner, human-input, datasource, knowledge-index, trigger_schedule,
+trigger_webhook, trigger_plugin.
 
 Minimal required fields per type (validator enforces these):
 - start: variables[]   end: outputs[]   answer: answer
@@ -109,6 +116,9 @@ Minimal required fields per type (validator enforces these):
 - tool: provider_id, provider_type, tool_name
 - parameter-extractor: query, model, parameters   assigner: items
 - iteration: iterator_selector, start_node_id   loop: start_node_id
+- agent (Dify 1.21+): agent_node_kind="dify_agent" requires version="2",
+  boolean continue_agent_session, and empty/UUID agent_session_generation;
+  agent_node_kind="external_a2a" requires version="2" and forbids retry_config.retry_enabled=true.
 Unknown/plugin types are warnings, not errors - but still validate structure.`,
 
   errors: `# Error codes (stable; check "retryable" before retrying)
@@ -149,7 +159,8 @@ Beyond app workflows, difywf drives the rest of the Dify console surface:
   file.upload ids or full KnowledgeConfig), rename/delete, indexing status,
   hit-testing, and segment add/update/delete.
 - Workspace admin (workspace.invite_members / update_member_role /
-  remove_member): invite by email, change roles, remove members (confirm-gated).
+  remove_member / pending_invitations / revoke_invitation): invite by email,
+  inspect or revoke pending invitations (Dify 1.21+), change roles, remove members (confirm-gated).
 - Customized snippets (snippet.*): workspace CRUD (list/create/get/update/delete/
   export/import/check_deps) plus a full workflow surface (get/sync draft,
   node_defaults, publish, versions, run_draft/run_node/stop, runs list/get/
@@ -165,6 +176,15 @@ Beyond app workflows, difywf drives the rest of the Dify console surface:
   configuration/parameters, or rotate server code (breaks existing clients; confirm-gated).
 - Workspace Skills (skill.*): list/get/versions/references, import (.zip multipart),
   publish, delete (confirm-gated), and get/replace agent skill bindings.
+- Async CSV Log Exports (logs.*, Dify 1.21+): preview counts, start export,
+  poll latest/status, toggle completion email, cancel, download CSV, and list/retry/dismiss
+  workspace export results across workflow, conversation, and agent logs.
+- External A2A 1.0 Agents / BYOA (a2a.*, Dify 1.21+ opt-in): check capabilities,
+  verify endpoints & Agent Cards, create/get/list/delete/update info/connection,
+  enable/disable, inspect references & operations, run/poll/cancel on-demand tests,
+  read monitoring & execution traces, and atomically rebind workflow draft nodes.
+- OpenAPI release checks & async jobs (workflow.release_check / job_wait / job_stop,
+  Dify 1.21+): pre-publish readiness checks and long-running background job wait/stop.
 
 MCP hosts that pass a progressToken in tools/call _meta receive
 notifications/progress while SSE runs (draft/run/chat) stream events.

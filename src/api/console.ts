@@ -2,7 +2,7 @@
 // app create/update/delete, draft sync, node defaults, publish, node runs,
 // providers/plugins. Hand-typed; version adaptation lives here.
 
-import { apiCall, downloadFile, readSse, type RequestOpts } from "../core/http.ts";
+import { apiCall, downloadFile, readSse, type QueryValue, type RequestOpts } from "../core/http.ts";
 import { ok, err, type Result } from "../core/contract.ts";
 import { appImportForm, isFilePayload, toFormData, type FilePayload } from "../core/multipart.ts";
 
@@ -66,8 +66,16 @@ export class ConsoleClient {
   }
 
   // --- apps ---
-  listApps(q?: { page?: number; limit?: number; mode?: string; name?: string }): Promise<Result<unknown>> {
-    return this.call("apps", { query: { page: q?.page, limit: q?.limit, mode: q?.mode, name: q?.name } });
+  listApps(q?: {
+    page?: number;
+    limit?: number;
+    mode?: string;
+    name?: string;
+    published?: boolean;
+  }): Promise<Result<unknown>> {
+    return this.call("apps", {
+      query: { page: q?.page, limit: q?.limit, mode: q?.mode, name: q?.name, published: q?.published },
+    });
   }
   getApp(appId: string): Promise<Result<unknown>> {
     return this.call(`apps/${appId}`);
@@ -225,8 +233,21 @@ export class ConsoleClient {
   switchWorkspace(workspaceId: string): Promise<Result<unknown>> {
     return this.call("workspaces/switch", { body: { tenant_id: workspaceId } });
   }
-  listMembers(workspaceId?: string): Promise<Result<unknown>> {
-    return this.call(workspaceId ? `workspaces/${workspaceId}/members` : "workspaces/current/members");
+  listMembers(
+    workspaceId?: string,
+    q?: { page?: number; limit?: number; keyword?: string },
+  ): Promise<Result<unknown>> {
+    return this.call(workspaceId ? `workspaces/${workspaceId}/members` : "workspaces/current/members", {
+      query: { page: q?.page, limit: q?.limit, keyword: q?.keyword },
+    });
+  }
+  listPendingInvitations(workspaceId: string): Promise<Result<unknown>> {
+    return this.call(`workspaces/${workspaceId}/members/pending-invitations`);
+  }
+  revokePendingInvitation(workspaceId: string, email: string): Promise<Result<unknown>> {
+    return this.call(`workspaces/${workspaceId}/members/pending-invitations/revoke`, {
+      body: { email },
+    });
   }
   inviteMembers(body: Record<string, unknown>): Promise<Result<unknown>> {
     return this.call("workspaces/current/members/invite-email", { body });
@@ -956,6 +977,172 @@ export class ConsoleClient {
     keyword?: string;
   }): Promise<Result<unknown>> {
     return this.call("account/personal-access-token-workspaces", { query: q });
+  }
+
+  // --- async CSV log exports (Dify 1.21+) ---
+  private logExportBase(kind: "workflow" | "conversation" | "agent", targetId: string): string {
+    if (kind === "workflow") return `apps/${targetId}/workflow-log-exports`;
+    if (kind === "conversation") return `apps/${targetId}/conversation-log-exports`;
+    return `agent/${targetId}/log-exports`;
+  }
+  previewLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    query?: Record<string, QueryValue>,
+  ): Promise<Result<unknown>> {
+    return this.call(`${this.logExportBase(kind, targetId)}/preview`, { query });
+  }
+  createLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    body: Record<string, unknown> = {},
+  ): Promise<Result<unknown>> {
+    return this.call(this.logExportBase(kind, targetId), { body });
+  }
+  latestLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+  ): Promise<Result<unknown>> {
+    return this.call(`${this.logExportBase(kind, targetId)}/latest`);
+  }
+  getLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+  ): Promise<Result<unknown>> {
+    return this.call(`${this.logExportBase(kind, targetId)}/${taskId}`);
+  }
+  setLogExportEmail(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+    enabled: boolean,
+  ): Promise<Result<unknown>> {
+    return this.call(`${this.logExportBase(kind, targetId)}/${taskId}`, {
+      method: "PUT",
+      body: { enabled },
+    });
+  }
+  cancelLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+  ): Promise<Result<unknown>> {
+    return this.call(`${this.logExportBase(kind, targetId)}/${taskId}/cancel`, { method: "POST" });
+  }
+  downloadLogExport(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+    workspaceId?: string,
+  ): Promise<Result<FilePayload>> {
+    return downloadFile(
+      `${this.base}/console/api`,
+      `${this.logExportBase(kind, targetId)}/${taskId}/file`,
+      {
+        query: { workspace_id: workspaceId },
+        headers: { Accept: "text/csv, application/json" },
+        ...this.authOpts({}),
+      },
+      `${kind}-logs.csv`,
+    );
+  }
+  listLogExportResults(q: {
+    workspace_id: string;
+    account_id: string;
+    offset?: number;
+  }): Promise<Result<unknown>> {
+    return this.call("workspaces/current/log-exports/results", { query: q });
+  }
+  retryLogExportResult(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+    q: { workspace_id: string; account_id: string },
+  ): Promise<Result<unknown>> {
+    return this.call(`workspaces/current/log-exports/results/${kind}/${targetId}/${taskId}`, {
+      method: "POST",
+      query: q,
+    });
+  }
+  dismissLogExportResult(
+    kind: "workflow" | "conversation" | "agent",
+    targetId: string,
+    taskId: string,
+    q: { workspace_id: string; account_id: string },
+  ): Promise<Result<unknown>> {
+    return this.call(`workspaces/current/log-exports/results/${kind}/${targetId}/${taskId}`, {
+      method: "DELETE",
+      query: q,
+    });
+  }
+
+  // --- external A2A 1.0 agents / BYOA (Dify 1.21+ opt-in) ---
+  externalAgentCapabilities(): Promise<Result<unknown>> {
+    return this.call("external-agents/capabilities");
+  }
+  listExternalAgents(q?: {
+    page?: number;
+    limit?: number;
+    keyword?: string;
+    enabled?: boolean;
+    connected_by_me?: boolean;
+    sort_by?: string;
+    sort_order?: string;
+    tag_ids?: string[];
+  }): Promise<Result<unknown>> {
+    return this.call("external-agents", { query: q });
+  }
+  getExternalAgent(agentId: string): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}`);
+  }
+  verifyExternalAgent(body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call("external-agents/verify", { body });
+  }
+  createExternalAgent(body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call("external-agents", { body });
+  }
+  deleteExternalAgent(agentId: string): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}`, { method: "DELETE" });
+  }
+  externalAgentReferences(agentId: string): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/references`);
+  }
+  updateExternalAgentInfo(agentId: string, body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/info`, { method: "PATCH", body });
+  }
+  updateExternalAgentConnection(agentId: string, body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/connection`, { method: "PUT", body });
+  }
+  setExternalAgentEnabled(agentId: string, enabled: boolean): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/enabled`, { method: "PUT", body: { enabled } });
+  }
+  setExternalAgentTracing(agentId: string, enabled: boolean): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/tracing`, { method: "PUT", body: { enabled } });
+  }
+  getExternalAgentOperation(operationId: string): Promise<Result<unknown>> {
+    return this.call(`external-agent-operations/${operationId}`);
+  }
+  runExternalAgentTest(agentId: string, body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/tests`, { body });
+  }
+  getExternalAgentTest(agentId: string, invocationId: string): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/tests/${invocationId}`);
+  }
+  cancelExternalAgentTest(agentId: string, invocationId: string): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/tests/${invocationId}/cancel`, { method: "POST" });
+  }
+  externalAgentMonitoring(agentId: string, query?: Record<string, QueryValue>): Promise<Result<unknown>> {
+    return this.call(`external-agents/${agentId}/monitoring`, { query });
+  }
+  externalAgentTrace(invocationId: string, query?: Record<string, QueryValue>): Promise<Result<unknown>> {
+    return this.call(`external-agent-invocations/${invocationId}/trace`, { query });
+  }
+  externalAgentTraceStep(invocationId: string, stepKey: string): Promise<Result<unknown>> {
+    return this.call(`external-agent-invocations/${invocationId}/trace/steps/${stepKey}`);
+  }
+  rebindExternalAgentNode(appId: string, nodeId: string, body: Record<string, unknown>): Promise<Result<unknown>> {
+    return this.call(`apps/${appId}/workflows/draft/external-agent-bindings/${nodeId}/rebind`, { body });
   }
 }
 

@@ -2,10 +2,12 @@
 // CLI and MCP are thin adapters over this registry. Confirm-gated tools never
 // prompt; they require confirm=true (CLI --yes) per call.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { err, ok, type Err, type Result } from "../core/contract.ts";
 import { maskToken, resolveConfig, storeWorkspace, type Config, type Flags } from "../core/config.ts";
+import type { QueryValue } from "../core/http.ts";
 import { OpenapiClient } from "../api/openapi.ts";
 import { ConsoleClient } from "../api/console.ts";
 import { graphHasCodeNodes, validateGraph, type Graph, type GraphEdge } from "../graph/validate.ts";
@@ -324,14 +326,44 @@ export const tools: Tool[] = [
   },
   {
     name: "app.list",
-    summary: "List apps in the workspace.",
+    summary: "List apps in the workspace. Console auth supports the Dify 1.21+ published status filter.",
     needs: "openapi",
-    schema: { type: "object", properties: { page: { type: "number" }, limit: { type: "number" }, mode: S("filter by app mode"), name: S("search by name") } },
-    run: async (args, ctx) =>
-      (clientAny(ctx)).listApps({
-        page: num(args.page), limit: num(args.limit),
-        mode: str(args.mode), name: str(args.name),
-      }),
+    schema: {
+      type: "object",
+      properties: {
+        page: { type: "number" },
+        limit: { type: "number" },
+        mode: S("filter by app mode"),
+        name: S("search by name"),
+        published: B("filter workflow/advanced-chat apps by publish status (Dify 1.21+ Console only)"),
+      },
+    },
+    run: async (args, ctx) => {
+      const published = bool(args.published);
+      return consoleFirst(
+        ctx,
+        (c) =>
+          c.listApps({
+            page: num(args.page),
+            limit: num(args.limit),
+            mode: str(args.mode),
+            name: str(args.name),
+            published,
+          }),
+        (o) => {
+          if (published !== undefined) {
+            throw new ToolError("USAGE_ERROR", "published filter requires console authentication");
+          }
+          return o.listApps({
+            page: num(args.page),
+            limit: num(args.limit),
+            mode: str(args.mode),
+            name: str(args.name),
+          });
+        },
+        "app.list needs console cookies or an OpenAPI token",
+      );
+    },
   },
   {
     name: "app.get",
@@ -342,18 +374,33 @@ export const tools: Tool[] = [
   },
   {
     name: "app.create",
-    summary: "Create an app. mode: chat | agent-chat | advanced-chat | workflow | completion.",
+    summary: "Create an app. mode: chat | agent-chat | advanced-chat | workflow | completion. OpenAPI PAT supports workflow and advanced-chat on Dify 1.21+.",
     needs: "console",
     schema: {
       type: "object",
       properties: {
         mode: { type: "string", enum: ["chat", "agent-chat", "advanced-chat", "workflow", "completion"] },
-        name: S("app name"), description: S("max 400 chars"), icon: S("emoji"), icon_type: S("emoji|image"), icon_background: S("hex color"),
+        name: S("app name"), description: S("max 400 chars"), icon: S("emoji"), icon_type: S("emoji|image|link"), icon_background: S("hex color"),
+        workspace_id: S("workspace uuid (required for OpenAPI fallback when no default workspace is set)"),
       },
       required: ["mode", "name"],
     },
-    run: async (args, ctx) =>
-      (needClient(ctx, "console") as ConsoleClient).createApp(pick(args, ["mode", "name", "description", "icon", "icon_type", "icon_background"])),
+    run: async (args, ctx) => {
+      const mode = req(args, "mode");
+      return consoleFirst(
+        ctx,
+        (c) => c.createApp(pick(args, ["mode", "name", "description", "icon", "icon_type", "icon_background"])),
+        (o) => {
+          if (mode !== "workflow" && mode !== "advanced-chat") {
+            throw new ToolError("USAGE_ERROR", `OpenAPI app.create only supports workflow or advanced-chat (got '${mode}')`);
+          }
+          const ws = str(args.workspace_id) ?? ctx.cfg.workspaceId;
+          if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required for OpenAPI app.create");
+          return o.createApp(ws, mode, pick(args, ["name", "description", "icon", "icon_type", "icon_background"]));
+        },
+        "app.create needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "app.update",
@@ -399,11 +446,19 @@ export const tools: Tool[] = [
   },
   {
     name: "app.delete",
-    summary: "Delete an app. Destructive; requires confirm=true.",
+    summary: "Delete an app. Destructive; requires confirm=true. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
     confirm: true,
     schema: { type: "object", properties: { app_id: S("app uuid"), confirm: CONFIRM }, required: ["app_id", "confirm"] },
-    run: async (args, ctx) => (needClient(ctx, "console") as ConsoleClient).deleteApp(req(args, "app_id")),
+    run: async (args, ctx) => {
+      const id = req(args, "app_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.deleteApp(id),
+        (o) => o.deleteApp(id),
+        "app.delete needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "app.export",
@@ -547,10 +602,18 @@ export const tools: Tool[] = [
   },
   {
     name: "workflow.node_defaults",
-    summary: "Get the default config schema for one node type (or all). Call before authoring nodes.",
+    summary: "Get the default config schema for one node type (or all). Prefers Console (needs app_id); OpenAPI fallback queries server /node-types.",
     needs: "console",
-    schema: { type: "object", properties: { app_id: S("app uuid"), node_type: S("e.g. llm, code, if-else") }, required: ["app_id"] },
-    run: async (args, ctx) => (needClient(ctx, "console") as ConsoleClient).nodeDefaults(req(args, "app_id"), str(args.node_type)),
+    schema: { type: "object", properties: { app_id: S("app uuid (required for Console; optional for OpenAPI)"), node_type: S("e.g. llm, code, if-else") } },
+    run: async (args, ctx) => {
+      const nt = str(args.node_type);
+      return consoleFirst(
+        ctx,
+        (c) => c.nodeDefaults(req(args, "app_id"), nt),
+        (o) => (nt ? o.getNodeType(nt) : o.listNodeTypes()),
+        "workflow.node_defaults needs console cookies or an OpenAPI token",
+      );
+    },
   },
   {
     name: "workflow.validate",
@@ -577,7 +640,7 @@ export const tools: Tool[] = [
   },
   {
     name: "workflow.sync_draft",
-    summary: "Validate and save the draft graph. Supports dry_run diff. Optimistic-concurrency via hash. Existing env/conversation variables are preserved across Dify 1.16-1.20; manage env vars with the dedicated workflow variable tools.",
+    summary: "Validate and save the draft graph. Supports dry_run diff. Optimistic-concurrency via hash. Existing env/conversation variables are preserved across Dify 1.16-1.21; manage env vars with the dedicated workflow variable tools.",
     needs: "console",
     schema: {
       type: "object",
@@ -697,12 +760,55 @@ export const tools: Tool[] = [
   },
   {
     name: "workflow.publish",
-    summary: "Publish the current draft. Destructive; requires confirm=true.",
+    summary: "Publish the current draft. Destructive; requires confirm=true. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
     confirm: true,
     schema: { type: "object", properties: { app_id: S("app uuid"), marked_name: S("version name, max 20 chars"), marked_comment: S("max 100 chars"), confirm: CONFIRM }, required: ["app_id", "confirm"] },
+    run: async (args, ctx) => {
+      const id = req(args, "app_id");
+      const body = pick(args, ["marked_name", "marked_comment"]);
+      return consoleFirst(
+        ctx,
+        (c) => c.publish(id, body),
+        (o) => o.publish(id, body),
+        "workflow.publish needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
+  },
+  {
+    name: "workflow.release_check",
+    summary: "Check whether a workflow/chatflow draft is ready to publish via OpenAPI (Dify 1.21+).",
+    needs: "openapi",
+    schema: { type: "object", properties: { app_id: S("app uuid") }, required: ["app_id"] },
+    run: async (args, ctx) => (needClient(ctx, "openapi") as OpenapiClient).checkRelease(req(args, "app_id")),
+  },
+  {
+    name: "workflow.job_wait",
+    summary: "Wait for a background OpenAPI execution job to finish or pause (Dify 1.21+).",
+    needs: "openapi",
+    schema: {
+      type: "object",
+      properties: {
+        app_id: S("app uuid"),
+        job_id: S("background job uuid"),
+        wait_seconds: { type: "number", description: "max seconds to wait before returning current state" },
+      },
+      required: ["app_id", "job_id"],
+    },
     run: async (args, ctx) =>
-      (needClient(ctx, "console") as ConsoleClient).publish(req(args, "app_id"), pick(args, ["marked_name", "marked_comment"])),
+      (needClient(ctx, "openapi") as OpenapiClient).waitJob(req(args, "app_id"), req(args, "job_id"), num(args.wait_seconds)),
+  },
+  {
+    name: "workflow.job_stop",
+    summary: "Ask a running background OpenAPI execution job to stop (Dify 1.21+).",
+    needs: "openapi",
+    schema: {
+      type: "object",
+      properties: { app_id: S("app uuid"), job_id: S("background job uuid") },
+      required: ["app_id", "job_id"],
+    },
+    run: async (args, ctx) =>
+      (needClient(ctx, "openapi") as OpenapiClient).stopJob(req(args, "app_id"), req(args, "job_id")),
   },
   {
     name: "workflow.tool_get",
@@ -876,10 +982,27 @@ export const tools: Tool[] = [
   },
   {
     name: "workflow.list_versions",
-    summary: "List published workflow versions.",
+    summary: "List published workflow versions. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
-    schema: { type: "object", properties: { app_id: S("app uuid") }, required: ["app_id"] },
-    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).listVersions(req(a, "app_id")),
+    schema: {
+      type: "object",
+      properties: {
+        app_id: S("app uuid"),
+        page: { type: "number" },
+        limit: { type: "number" },
+        named_only: B("only named versions (OpenAPI)"),
+      },
+      required: ["app_id"],
+    },
+    run: async (a, ctx) => {
+      const id = req(a, "app_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.listVersions(id),
+        (o) => o.listVersions(id, { page: num(a.page), limit: num(a.limit), named_only: bool(a.named_only) }),
+        "workflow.list_versions needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "workflow.get_version",
@@ -890,11 +1013,20 @@ export const tools: Tool[] = [
   },
   {
     name: "workflow.restore",
-    summary: "Restore a published version as the draft. Overwrites the current draft; requires confirm=true.",
+    summary: "Restore a published version as the draft. Overwrites the current draft; requires confirm=true. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
     confirm: true,
     schema: { type: "object", properties: { app_id: S("app uuid"), workflow_id: S("workflow version id"), confirm: CONFIRM }, required: ["app_id", "workflow_id", "confirm"] },
-    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).restoreVersion(req(a, "app_id"), req(a, "workflow_id")),
+    run: async (a, ctx) => {
+      const appId = req(a, "app_id");
+      const wfId = req(a, "workflow_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.restoreVersion(appId, wfId),
+        (o) => o.restoreVersion(appId, wfId),
+        "workflow.restore needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "workflow.delete_version",
@@ -1249,12 +1381,55 @@ export const tools: Tool[] = [
   },
   {
     name: "workspace.members",
-    summary: "List workspace members.",
-    schema: { type: "object", properties: { workspace_id: S("workspace id") } },
+    summary: "List workspace members (supports page, limit, keyword pagination on Dify 1.21+ Console).",
+    schema: {
+      type: "object",
+      properties: {
+        workspace_id: S("workspace id"),
+        page: { type: "number" },
+        limit: { type: "number" },
+        keyword: S("search members by name or email (Dify 1.21+ Console)"),
+      },
+    },
     run: async (a, ctx) => {
-      if (ctx.console) return ctx.console.listMembers(str(a.workspace_id));
+      if (ctx.console) {
+        const q = { page: num(a.page), limit: num(a.limit), keyword: str(a.keyword) };
+        const hasQuery = q.page !== undefined || q.limit !== undefined || q.keyword !== undefined;
+        return hasQuery ? ctx.console.listMembers(str(a.workspace_id), q) : ctx.console.listMembers(str(a.workspace_id));
+      }
       if (ctx.openapi) return ctx.openapi.listMembers(req(a, "workspace_id"));
       throw new ToolError("AUTH_REQUIRED", "workspace.members needs console cookies or an OpenAPI token");
+    },
+  },
+  {
+    name: "workspace.pending_invitations",
+    summary: "List pending workspace member invitations with roles and expiry timestamps (Dify 1.21+).",
+    needs: "console",
+    schema: { type: "object", properties: { workspace_id: S("workspace uuid (defaults to configured workspace)") } },
+    run: async (a, ctx) => {
+      const ws = str(a.workspace_id) ?? ctx.cfg.workspaceId;
+      if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required (or configure a default workspace)");
+      return (needClient(ctx, "console") as ConsoleClient).listPendingInvitations(ws);
+    },
+  },
+  {
+    name: "workspace.revoke_invitation",
+    summary: "Revoke a pending workspace invitation by email (Dify 1.21+). confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: {
+      type: "object",
+      properties: {
+        workspace_id: S("workspace uuid (defaults to configured workspace)"),
+        email: S("invited email address to revoke"),
+        confirm: CONFIRM,
+      },
+      required: ["email", "confirm"],
+    },
+    run: async (a, ctx) => {
+      const ws = str(a.workspace_id) ?? ctx.cfg.workspaceId;
+      if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required (or configure a default workspace)");
+      return (needClient(ctx, "console") as ConsoleClient).revokePendingInvitation(ws, req(a, "email"));
     },
   },
   {
@@ -1337,24 +1512,61 @@ export const tools: Tool[] = [
   // ============ P2: runs, stats ============
   {
     name: "runs.list",
-    summary: "List workflow runs.",
+    summary: "List workflow runs. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
-    schema: { type: "object", properties: { app_id: S("app uuid"), page: { type: "number" }, limit: { type: "number" }, status: S("filter by status") }, required: ["app_id"] },
-    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).listRuns(req(a, "app_id"), { page: num(a.page), limit: num(a.limit), status: str(a.status) }),
+    schema: {
+      type: "object",
+      properties: {
+        app_id: S("app uuid"),
+        page: { type: "number" },
+        last_id: S("cursor run id (OpenAPI)"),
+        limit: { type: "number" },
+        status: S("filter by status"),
+        triggered_from: S("debugging | app-run (OpenAPI)"),
+      },
+      required: ["app_id"],
+    },
+    run: async (a, ctx) => {
+      const id = req(a, "app_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.listRuns(id, { page: num(a.page), limit: num(a.limit), status: str(a.status) }),
+        (o) => o.listRuns(id, { last_id: str(a.last_id), limit: num(a.limit), status: str(a.status), triggered_from: str(a.triggered_from) }),
+        "runs.list needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "runs.get",
-    summary: "Get one workflow run.",
+    summary: "Get one workflow run. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
     schema: { type: "object", properties: { app_id: S("app uuid"), run_id: S("run id") }, required: ["app_id", "run_id"] },
-    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).getRun(req(a, "app_id"), req(a, "run_id")),
+    run: async (a, ctx) => {
+      const appId = req(a, "app_id");
+      const runId = req(a, "run_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.getRun(appId, runId),
+        (o) => o.getRun(appId, runId),
+        "runs.get needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "runs.node_executions",
-    summary: "Get node executions for a run.",
+    summary: "Get node executions for a run. Prefers Console; falls back to OpenAPI on Dify 1.21+.",
     needs: "console",
     schema: { type: "object", properties: { app_id: S("app uuid"), run_id: S("run id") }, required: ["app_id", "run_id"] },
-    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).runNodeExecutions(req(a, "app_id"), req(a, "run_id")),
+    run: async (a, ctx) => {
+      const appId = req(a, "app_id");
+      const runId = req(a, "run_id");
+      return consoleFirst(
+        ctx,
+        (c) => c.runNodeExecutions(appId, runId),
+        (o) => o.runNodeExecutions(appId, runId),
+        "runs.node_executions needs console cookies or an OpenAPI token (Dify 1.21+)",
+      );
+    },
   },
   {
     name: "runs.export",
@@ -2753,6 +2965,559 @@ export const tools: Tool[] = [
         keyword: str(a.keyword),
       }),
   },
+
+  // ============ Dify 1.21: Async CSV Log Exports ============
+  {
+    name: "logs.preview",
+    summary: "Preview matching log/CSV row counts before starting a CSV log export (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"], description: "export surface" },
+        target_id: S("app uuid (workflow/conversation) or agent uuid (agent)"),
+        keyword: S("search keyword (workflow/conversation)"),
+        status: S("execution status filter (workflow)"),
+        created_at__after: S("ISO datetime lower bound (workflow)"),
+        created_at__before: S("ISO datetime upper bound (workflow)"),
+        start: S("start timestamp (conversation/agent)"),
+        end: S("end timestamp (conversation/agent)"),
+        sources: { type: "array", items: { type: "string" }, description: "log sources (agent)" },
+        end_user_ids: { type: "array", items: { type: "string" }, description: "end-user UUID filters" },
+        account_ids: { type: "array", items: { type: "string" }, description: "account UUID filters" },
+        filters: O("additional query parameters forwarded as-is"),
+      },
+      required: ["kind", "target_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).previewLogExport(
+        logExportKind(a),
+        req(a, "target_id"),
+        buildLogExportQuery(a),
+      ),
+  },
+  {
+    name: "logs.export",
+    summary: "Start an asynchronous CSV export of workflow, conversation, or agent logs (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"], description: "export surface" },
+        target_id: S("app uuid (workflow/conversation) or agent uuid (agent)"),
+        body: O("full export request payload (overrides shorthand filter fields)"),
+        keyword: S("search keyword (workflow/conversation)"),
+        status: S("execution status filter (workflow)"),
+        created_at__after: S("ISO datetime lower bound (workflow)"),
+        created_at__before: S("ISO datetime upper bound (workflow)"),
+        start: S("start timestamp (conversation/agent)"),
+        end: S("end timestamp (conversation/agent)"),
+        sources: { type: "array", items: { type: "string" }, description: "log sources (agent)" },
+        end_user_ids: { type: "array", items: { type: "string" }, description: "end-user UUID filters" },
+        account_ids: { type: "array", items: { type: "string" }, description: "account UUID filters" },
+      },
+      required: ["kind", "target_id"],
+    },
+    run: async (a, ctx) => {
+      const body =
+        a.body && typeof a.body === "object" && !Array.isArray(a.body)
+          ? (a.body as Record<string, unknown>)
+          : buildLogExportBody(a);
+      return (needClient(ctx, "console") as ConsoleClient).createLogExport(logExportKind(a), req(a, "target_id"), body);
+    },
+  },
+  {
+    name: "logs.latest",
+    summary: "Get the caller's latest CSV log export task for an app or agent (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+      },
+      required: ["kind", "target_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).latestLogExport(logExportKind(a), req(a, "target_id")),
+  },
+  {
+    name: "logs.status",
+    summary: "Get status and progress for one CSV log export task (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("export task uuid"),
+      },
+      required: ["kind", "target_id", "task_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).getLogExport(logExportKind(a), req(a, "target_id"), req(a, "task_id")),
+  },
+  {
+    name: "logs.set_email",
+    summary: "Toggle completion email notification for an active CSV log export task (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("export task uuid"),
+        enabled: B("true to receive email when export completes"),
+      },
+      required: ["kind", "target_id", "task_id", "enabled"],
+    },
+    run: async (a, ctx) => {
+      const enabled = bool(a.enabled);
+      if (enabled === undefined) throw new ToolError("USAGE_ERROR", "enabled must be a boolean");
+      return (needClient(ctx, "console") as ConsoleClient).setLogExportEmail(
+        logExportKind(a),
+        req(a, "target_id"),
+        req(a, "task_id"),
+        enabled,
+      );
+    },
+  },
+  {
+    name: "logs.cancel",
+    summary: "Cancel a pending or running CSV log export task (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("export task uuid"),
+      },
+      required: ["kind", "target_id", "task_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).cancelLogExport(logExportKind(a), req(a, "target_id"), req(a, "task_id")),
+  },
+  {
+    name: "logs.download",
+    summary: "Download a ready CSV log export file as {name, content_b64, mime} (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("export task uuid"),
+        workspace_id: S("optional workspace uuid if downloading outside active workspace"),
+      },
+      required: ["kind", "target_id", "task_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).downloadLogExport(
+        logExportKind(a),
+        req(a, "target_id"),
+        req(a, "task_id"),
+        str(a.workspace_id),
+      ),
+  },
+  {
+    name: "logs.results",
+    summary: "List the caller's ready and failed CSV log export notifications across the workspace (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        workspace_id: S("workspace uuid (defaults to configured workspace)"),
+        account_id: S("caller account uuid"),
+        offset: { type: "number", description: "pagination offset (default 0)" },
+      },
+      required: ["account_id"],
+    },
+    run: async (a, ctx) => {
+      const ws = str(a.workspace_id) ?? ctx.cfg.workspaceId;
+      if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required (or configure a default workspace)");
+      return (needClient(ctx, "console") as ConsoleClient).listLogExportResults({
+        workspace_id: ws,
+        account_id: req(a, "account_id"),
+        offset: num(a.offset),
+      });
+    },
+  },
+  {
+    name: "logs.retry",
+    summary: "Retry a failed CSV log export task with its original filters (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("failed export task uuid"),
+        workspace_id: S("workspace uuid (defaults to configured workspace)"),
+        account_id: S("caller account uuid"),
+      },
+      required: ["kind", "target_id", "task_id", "account_id"],
+    },
+    run: async (a, ctx) => {
+      const ws = str(a.workspace_id) ?? ctx.cfg.workspaceId;
+      if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required (or configure a default workspace)");
+      return (needClient(ctx, "console") as ConsoleClient).retryLogExportResult(
+        logExportKind(a),
+        req(a, "target_id"),
+        req(a, "task_id"),
+        { workspace_id: ws, account_id: req(a, "account_id") },
+      );
+    },
+  },
+  {
+    name: "logs.dismiss",
+    summary: "Dismiss a terminal CSV log export result notification (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["workflow", "conversation", "agent"] },
+        target_id: S("app uuid or agent uuid"),
+        task_id: S("export task uuid"),
+        workspace_id: S("workspace uuid (defaults to configured workspace)"),
+        account_id: S("caller account uuid"),
+      },
+      required: ["kind", "target_id", "task_id", "account_id"],
+    },
+    run: async (a, ctx) => {
+      const ws = str(a.workspace_id) ?? ctx.cfg.workspaceId;
+      if (!ws) throw new ToolError("USAGE_ERROR", "workspace_id is required (or configure a default workspace)");
+      return (needClient(ctx, "console") as ConsoleClient).dismissLogExportResult(
+        logExportKind(a),
+        req(a, "target_id"),
+        req(a, "task_id"),
+        { workspace_id: ws, account_id: req(a, "account_id") },
+      );
+    },
+  },
+
+  // ============ Dify 1.21: External Agents (BYOA / A2A 1.0, opt-in) ============
+  {
+    name: "a2a.capabilities",
+    summary: "Check whether External Agents (BYOA / A2A 1.0) are enabled and inspect supported capabilities (Dify 1.21+).",
+    needs: "console",
+    schema: { type: "object", properties: {} },
+    run: async (_a, ctx) => (needClient(ctx, "console") as ConsoleClient).externalAgentCapabilities(),
+  },
+  {
+    name: "a2a.list",
+    summary: "List registered External A2A 1.0 agents in the workspace (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        page: { type: "number" },
+        limit: { type: "number" },
+        keyword: S("search keyword"),
+        enabled: B("filter by enabled state"),
+        connected_by_me: B("only agents connected by the current account"),
+        sort_by: S("updated_at | created_at | name"),
+        sort_order: S("asc | desc"),
+        tag_ids: { type: "array", items: { type: "string" }, description: "shared Agent tag UUIDs" },
+      },
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).listExternalAgents({
+        page: num(a.page),
+        limit: num(a.limit),
+        keyword: str(a.keyword),
+        enabled: bool(a.enabled),
+        connected_by_me: bool(a.connected_by_me),
+        sort_by: str(a.sort_by),
+        sort_order: str(a.sort_order),
+        tag_ids: strList(a.tag_ids),
+      }),
+  },
+  {
+    name: "a2a.get",
+    summary: "Get details and saved connection metadata for one External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: { type: "object", properties: { agent_id: S("external agent uuid") }, required: ["agent_id"] },
+    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).getExternalAgent(req(a, "agent_id")),
+  },
+  {
+    name: "a2a.verify",
+    summary: "Verify an external A2A 1.0 endpoint, Agent Card, and credentials to obtain a verification_id (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        endpoint: S("A2A agent endpoint URL"),
+        auth_type: S("none | bearer | api_key | ... (per Dify ExternalAuthType)"),
+        credential_action: S("keep | replace | remove"),
+        credential: S("write-only credential secret (redacted in audit logs)"),
+        agent_id: S("existing external agent uuid when verifying a connection update"),
+        expected_connection_revision_id: S("optimistic concurrency revision uuid when updating"),
+      },
+      required: ["endpoint", "auth_type"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).verifyExternalAgent(
+        pick(a, ["endpoint", "auth_type", "credential_action", "credential", "agent_id", "expected_connection_revision_id"]),
+      ),
+  },
+  {
+    name: "a2a.create",
+    summary: "Register a verified External A2A 1.0 agent in the workspace (Dify 1.21+). confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: {
+      type: "object",
+      properties: {
+        verification_id: S("verification uuid returned by a2a.verify"),
+        metadata: O("optional local display overrides {name, description, role, icon, ...}"),
+        idempotency_key: S("unique idempotency key (auto-generated UUID if omitted)"),
+        confirm: CONFIRM,
+      },
+      required: ["verification_id", "confirm"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).createExternalAgent({
+        verification_id: req(a, "verification_id"),
+        ...(a.metadata && typeof a.metadata === "object" ? { metadata: a.metadata } : {}),
+        idempotency_key: str(a.idempotency_key) ?? crypto.randomUUID(),
+      }),
+  },
+  {
+    name: "a2a.delete",
+    summary: "Delete an External A2A agent from the workspace (Dify 1.21+). Destructive; confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: { type: "object", properties: { agent_id: S("external agent uuid"), confirm: CONFIRM }, required: ["agent_id", "confirm"] },
+    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).deleteExternalAgent(req(a, "agent_id")),
+  },
+  {
+    name: "a2a.references",
+    summary: "List apps and workflow nodes currently referencing an External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: { type: "object", properties: { agent_id: S("external agent uuid") }, required: ["agent_id"] },
+    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).externalAgentReferences(req(a, "agent_id")),
+  },
+  {
+    name: "a2a.update_info",
+    summary: "Update local display metadata for an External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        agent_id: S("external agent uuid"),
+        expected_revision: { type: "number", description: "current metadata_revision (>= 1)" },
+        changes: O("metadata fields to update"),
+      },
+      required: ["agent_id", "expected_revision", "changes"],
+    },
+    run: async (a, ctx) => {
+      const rev = num(a.expected_revision);
+      if (rev === undefined || !Number.isInteger(rev) || rev < 1) {
+        throw new ToolError("USAGE_ERROR", "expected_revision must be an integer >= 1");
+      }
+      return (needClient(ctx, "console") as ConsoleClient).updateExternalAgentInfo(req(a, "agent_id"), {
+        expected_revision: rev,
+        changes: obj(a, "changes"),
+      });
+    },
+  },
+  {
+    name: "a2a.update_connection",
+    summary: "Apply a verified connection/Agent Card update to an External A2A agent (Dify 1.21+). confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: {
+      type: "object",
+      properties: {
+        agent_id: S("external agent uuid"),
+        verification_id: S("verification uuid returned by a2a.verify"),
+        expected_revision_id: S("current active_connection_revision_id"),
+        idempotency_key: S("unique idempotency key (auto-generated UUID if omitted)"),
+        confirm: CONFIRM,
+      },
+      required: ["agent_id", "verification_id", "expected_revision_id", "confirm"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).updateExternalAgentConnection(req(a, "agent_id"), {
+        verification_id: req(a, "verification_id"),
+        expected_revision_id: req(a, "expected_revision_id"),
+        idempotency_key: str(a.idempotency_key) ?? crypto.randomUUID(),
+      }),
+  },
+  {
+    name: "a2a.set_enabled",
+    summary: "Enable or disable an External A2A agent for workflow execution (Dify 1.21+). confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: {
+      type: "object",
+      properties: { agent_id: S("external agent uuid"), enabled: B("true to enable, false to disable"), confirm: CONFIRM },
+      required: ["agent_id", "enabled", "confirm"],
+    },
+    run: async (a, ctx) => {
+      const enabled = bool(a.enabled);
+      if (enabled === undefined) throw new ToolError("USAGE_ERROR", "enabled must be a boolean");
+      return (needClient(ctx, "console") as ConsoleClient).setExternalAgentEnabled(req(a, "agent_id"), enabled);
+    },
+  },
+  {
+    name: "a2a.set_tracing",
+    summary: "Enable or disable trace collection for an External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: { agent_id: S("external agent uuid"), enabled: B("true to enable tracing") },
+      required: ["agent_id", "enabled"],
+    },
+    run: async (a, ctx) => {
+      const enabled = bool(a.enabled);
+      if (enabled === undefined) throw new ToolError("USAGE_ERROR", "enabled must be a boolean");
+      return (needClient(ctx, "console") as ConsoleClient).setExternalAgentTracing(req(a, "agent_id"), enabled);
+    },
+  },
+  {
+    name: "a2a.operation",
+    summary: "Get the receipt for an External A2A agent mutation operation (Dify 1.21+).",
+    needs: "console",
+    schema: { type: "object", properties: { operation_id: S("operation uuid") }, required: ["operation_id"] },
+    run: async (a, ctx) => (needClient(ctx, "console") as ConsoleClient).getExternalAgentOperation(req(a, "operation_id")),
+  },
+  {
+    name: "a2a.test_run",
+    summary: "Start an on-demand test invocation against an External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        agent_id: S("external agent uuid"),
+        body: O("full ExternalTestPayload (overrides shorthand fields)"),
+        task_text: S("task prompt sent to the external agent"),
+        page_session_id: S("test session id (auto-generated UUID if omitted)"),
+        expected_generation: { type: "number", description: "test_display_generation from a2a.get (default 1)" },
+        idempotency_key: S("unique idempotency key (auto-generated UUID if omitted)"),
+        input_lease_ids: { type: "array", items: { type: "string" } },
+        outputs: { type: "array", items: { type: "object" }, description: "declared output fields" },
+        policy: O("optional wait policy"),
+      },
+      required: ["agent_id"],
+    },
+    run: async (a, ctx) => {
+      let payload: Record<string, unknown>;
+      if (a.body && typeof a.body === "object" && !Array.isArray(a.body)) {
+        payload = a.body as Record<string, unknown>;
+      } else {
+        payload = {
+          page_session_id: str(a.page_session_id) ?? crypto.randomUUID(),
+          expected_generation: num(a.expected_generation) ?? 1,
+          idempotency_key: str(a.idempotency_key) ?? crypto.randomUUID(),
+          task_text: req(a, "task_text"),
+          ...pick(a, ["input_lease_ids", "outputs", "policy"]),
+        };
+      }
+      return (needClient(ctx, "console") as ConsoleClient).runExternalAgentTest(req(a, "agent_id"), payload);
+    },
+  },
+  {
+    name: "a2a.test_status",
+    summary: "Poll the status, outputs, and statistics of an External A2A test invocation (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: { agent_id: S("external agent uuid"), invocation_id: S("test invocation uuid") },
+      required: ["agent_id", "invocation_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).getExternalAgentTest(req(a, "agent_id"), req(a, "invocation_id")),
+  },
+  {
+    name: "a2a.test_cancel",
+    summary: "Cancel an in-progress External A2A test invocation (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: { agent_id: S("external agent uuid"), invocation_id: S("test invocation uuid") },
+      required: ["agent_id", "invocation_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).cancelExternalAgentTest(req(a, "agent_id"), req(a, "invocation_id")),
+  },
+  {
+    name: "a2a.monitoring",
+    summary: "Read production dispatch metrics for an External A2A agent (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        agent_id: S("external agent uuid"),
+        query: O("optional monitoring query filters (e.g. start, end, app_id)"),
+      },
+      required: ["agent_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).externalAgentMonitoring(
+        req(a, "agent_id"),
+        a.query && typeof a.query === "object" && !Array.isArray(a.query)
+          ? (a.query as Record<string, QueryValue>)
+          : undefined,
+      ),
+  },
+  {
+    name: "a2a.trace",
+    summary: "Inspect structured execution trace steps for an External A2A invocation (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: {
+        invocation_id: S("external invocation uuid"),
+        query: O("optional trace pagination/filter query"),
+      },
+      required: ["invocation_id"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).externalAgentTrace(
+        req(a, "invocation_id"),
+        a.query && typeof a.query === "object" && !Array.isArray(a.query)
+          ? (a.query as Record<string, QueryValue>)
+          : undefined,
+      ),
+  },
+  {
+    name: "a2a.trace_step",
+    summary: "Read redacted raw payload data for one step in an External A2A invocation trace (Dify 1.21+).",
+    needs: "console",
+    schema: {
+      type: "object",
+      properties: { invocation_id: S("external invocation uuid"), step_key: S("trace step key") },
+      required: ["invocation_id", "step_key"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).externalAgentTraceStep(req(a, "invocation_id"), req(a, "step_key")),
+  },
+  {
+    name: "a2a.rebind_node",
+    summary: "Atomically rebind an External A2A workflow draft node to another External A2A agent (Dify 1.21+). confirm=true required.",
+    needs: "console",
+    confirm: true,
+    schema: {
+      type: "object",
+      properties: {
+        app_id: S("workflow/chatflow app uuid"),
+        node_id: S("draft node id"),
+        target_agent_id: S("target external agent uuid"),
+        expected_hash: S("current draft workflow hash"),
+        include_matching: B("rebind other draft nodes sharing the same binding (default true)"),
+        confirm: CONFIRM,
+      },
+      required: ["app_id", "node_id", "target_agent_id", "expected_hash", "confirm"],
+    },
+    run: async (a, ctx) =>
+      (needClient(ctx, "console") as ConsoleClient).rebindExternalAgentNode(req(a, "app_id"), req(a, "node_id"), {
+        target_agent_id: req(a, "target_agent_id"),
+        expected_hash: req(a, "expected_hash"),
+        ...(bool(a.include_matching) !== undefined ? { include_matching: bool(a.include_matching) } : {}),
+      }),
+  },
 ];
 
 export async function runTool(tool: Tool, args: Record<string, unknown>, flags: Flags): Promise<Result<unknown>> {
@@ -2892,6 +3657,51 @@ function buildKnowledgeDocumentBody(a: Record<string, unknown>): Record<string, 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
 const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 const num = (v: unknown): number | undefined => (typeof v === "number" ? v : typeof v === "string" && v && !Number.isNaN(Number(v)) ? Number(v) : undefined);
+const bool = (v: unknown): boolean | undefined =>
+  typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : undefined;
+const strList = (v: unknown): string[] | undefined => {
+  if (Array.isArray(v)) {
+    const out = v.filter((x): x is string => typeof x === "string" && x.length > 0);
+    return out.length ? out : undefined;
+  }
+  if (typeof v === "string" && v) return [v];
+  return undefined;
+};
+function logExportKind(args: Record<string, unknown>): "workflow" | "conversation" | "agent" {
+  const k = req(args, "kind");
+  if (k === "workflow" || k === "conversation" || k === "agent") return k;
+  throw new ToolError("USAGE_ERROR", `kind must be workflow | conversation | agent (got '${k}')`);
+}
+function buildLogExportQuery(args: Record<string, unknown>): Record<string, QueryValue> {
+  const extra =
+    args.filters && typeof args.filters === "object" && !Array.isArray(args.filters)
+      ? (args.filters as Record<string, QueryValue>)
+      : {};
+  return {
+    ...extra,
+    ...(str(args.keyword) !== undefined ? { keyword: str(args.keyword) } : {}),
+    ...(str(args.status) !== undefined ? { status: str(args.status) } : {}),
+    ...(str(args.created_at__after) !== undefined ? { created_at__after: str(args.created_at__after) } : {}),
+    ...(str(args.created_at__before) !== undefined ? { created_at__before: str(args.created_at__before) } : {}),
+    ...(str(args.start) !== undefined ? { start: str(args.start) } : {}),
+    ...(str(args.end) !== undefined ? { end: str(args.end) } : {}),
+    ...(strList(args.sources) ? { sources: strList(args.sources) } : {}),
+    ...(strList(args.end_user_ids) ? { end_user_ids: strList(args.end_user_ids) } : {}),
+    ...(strList(args.account_ids) ? { account_ids: strList(args.account_ids) } : {}),
+  };
+}
+function buildLogExportBody(args: Record<string, unknown>): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  for (const k of ["keyword", "status", "created_at__after", "created_at__before", "start", "end"] as const) {
+    const v = str(args[k]);
+    if (v !== undefined) body[k] = v;
+  }
+  for (const k of ["sources", "end_user_ids", "account_ids"] as const) {
+    const v = strList(args[k]);
+    if (v) body[k] = v;
+  }
+  return body;
+}
 const req = (args: Record<string, unknown>, key: string): string => {
   const v = str(args[key]);
   if (!v) throw new ToolError("USAGE_ERROR", `missing required argument '${key}'`);

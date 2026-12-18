@@ -1,7 +1,7 @@
 {
   "name": "difywf",
-  "version": "0.7.0",
-  "description": "The most complete Dify MCP server + CLI — 200 tools that let any AI agent build, test & ship Dify workflows autonomously",
+  "version": "0.8.0",
+  "description": "The most complete Dify MCP server + CLI — 234 tools that let any AI agent build, test & ship Dify workflows autonomously",
   "type": "module",
   "bin": {
     "difywf": "bin/difywf.js"
@@ -31,11 +31,11 @@
   },
   "license": "Apache-2.0",
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "keywords": [
     "dify",

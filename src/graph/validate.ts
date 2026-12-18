@@ -58,19 +58,25 @@ const KNOWN_TYPES = new Set([
   "iteration-start",
   "loop",
   "loop-start",
+  "loop-end",
   "tool",
   "parameter-extractor",
   "assigner",
   "variable-assigner",
+  "document-extractor",
+  "list-operator",
   "agent",
   "agent-v2",
   "human-input",
   "datasource",
   "knowledge-index",
+  "knowledge-retrieval-v2",
   "trigger_schedule",
   "trigger_webhook",
   "trigger_plugin",
 ]);
+
+const UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 // Prefixes that are not node ids in {{#...#}} references.
 const REF_SKIP = new Set(["sys", "env", "conversation"]);
@@ -209,6 +215,59 @@ export function validateGraph(
       });
     }
     if (t === "agent" || t === "agent-v2") {
+      const kind = n.data.agent_node_kind;
+      if (kind !== undefined) {
+        if (kind !== "dify_agent" && kind !== "external_a2a") {
+          issues.push({
+            level: "error",
+            code: "INVALID_AGENT_NODE",
+            message: `node '${n.id}' agent_node_kind '${String(kind)}' must be 'dify_agent' or 'external_a2a'`,
+            nodeId: n.id,
+          });
+        } else {
+          if (n.data.version !== undefined && String(n.data.version) !== "2") {
+            issues.push({
+              level: "error",
+              code: "INVALID_AGENT_NODE",
+              message: `node '${n.id}' (${kind}) requires version='2'`,
+              nodeId: n.id,
+            });
+          }
+          if (kind === "dify_agent") {
+            if (n.data.continue_agent_session !== undefined && typeof n.data.continue_agent_session !== "boolean") {
+              issues.push({
+                level: "error",
+                code: "INVALID_AGENT_NODE",
+                message: `node '${n.id}' continue_agent_session must be a boolean`,
+                nodeId: n.id,
+              });
+            }
+            if (
+              n.data.agent_session_generation !== undefined &&
+              (typeof n.data.agent_session_generation !== "string" ||
+                (n.data.agent_session_generation !== "" && !UUID_RE.test(n.data.agent_session_generation)))
+            ) {
+              issues.push({
+                level: "error",
+                code: "INVALID_AGENT_NODE",
+                message: `node '${n.id}' agent_session_generation must be empty or a UUID`,
+                nodeId: n.id,
+              });
+            }
+          }
+          if (kind === "external_a2a") {
+            const retry = n.data.retry_config;
+            if (retry && typeof retry === "object" && (retry as Record<string, unknown>).retry_enabled === true) {
+              issues.push({
+                level: "error",
+                code: "INVALID_AGENT_NODE",
+                message: `node '${n.id}' external_a2a nodes cannot enable generic retry_config`,
+                nodeId: n.id,
+              });
+            }
+          }
+        }
+      }
       const routes = n.data.agent_output_routes;
       if (routes && typeof routes === "object" && !Array.isArray(routes)) {
         const config = routes as Record<string, unknown>;
